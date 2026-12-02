@@ -1280,45 +1280,36 @@ toast.classList.remove(
 3500
 );
 }
-let dvZonasExclusivasCargadas=false;
 let dvZonasCargaEnCurso=false;
-function cargarMapa(){
-if(dvZonasCargaEnCurso)return;
-dvZonasCargaEnCurso=true;
-(async()=>{
-  if(await dvLecturasExclusivas.disponible()){
-    const j=await dvLecturasExclusivas.solicitar("zonasDiaVerde");
-    return new Response(JSON.stringify(j.datos.geojson),{status:200});
+async function dvLeerZonasMapa(){
+  try{
+    const response=await fetch("zonas.geojson",{cache:"no-cache"});
+    if(!response.ok)throw new Error("zonas.geojson HTTP "+response.status);
+    const geojson=await response.json();
+    if(geojson?.type!=="FeatureCollection" || !Array.isArray(geojson.features)){
+      throw new Error("zonas.geojson no contiene un FeatureCollection válido");
+    }
+    return geojson.features;
+  }catch(error){
+    if(!await dvLecturasExclusivas.disponible())throw error;
+    const {datos}=await dvLecturasExclusivas.solicitar("zonasDiaVerde");
+    return datos.geojson.features;
   }
-  return fetch("zonas.geojson?t="+Date.now());
-})()
-.then(
-response => {
-if(!response.ok){
-throw new Error(
-"No se pudo cargar zonas.geojson"
-);
 }
-return response.json();
-}
-)
-.then(
-geojson => {
-zonasGeo =
-geojson.features || [];
-dvZonasExclusivasCargadas=dvLecturasExclusivas.activo();
-totalZones.textContent =
-zonasGeo.length;
-if(selectedZone)render();
-}
-)
-.catch(
-error => {
-console.error(error);
-mapSubtitle.textContent="No se pudieron cargar los límites de las zonas. El GPS sigue disponible.";
-}
-)
-.finally(()=>{dvZonasCargaEnCurso=false;});
+
+async function cargarMapa(){
+  if(dvZonasCargaEnCurso)return;
+  dvZonasCargaEnCurso=true;
+  try{
+    zonasGeo=await dvLeerZonasMapa();
+    totalZones.textContent=zonasGeo.length;
+    if(selectedZone)render();
+  }catch(error){
+    console.error(error);
+    mapSubtitle.textContent="No se pudieron cargar los límites de las zonas. El GPS sigue disponible.";
+  }finally{
+    dvZonasCargaEnCurso=false;
+  }
 }
 function guardarRecorridoLocal(){
   // Android ya confirmó cada punto en SQLite; no serializar otra copia completa.
@@ -2016,7 +2007,7 @@ async function cargarDatos(){
     if(!response.ok) throw new Error("HTTP " + response.status);
     const result = await response.json();
     if(!result.ok || !Array.isArray(result.datos?.reclamos)) throw new Error("No se recibieron las ubicaciones compartidas.");
-    if(exclusivo && !dvZonasExclusivasCargadas){cargarMapa();}
+    if(!zonasGeo.length)cargarMapa();
     const signature=JSON.stringify(result.datos.reclamos);
     const changed=signature!==dvDataSignature;
     if(changed){data = result.datos.reclamos;dvDataSignature=signature;
