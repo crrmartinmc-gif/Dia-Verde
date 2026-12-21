@@ -188,8 +188,12 @@ window.DiaVerdeRecorridoRapido = (() => {
       let metros = 0;
       for (const paso of tramo.steps) {
         if (linea.length) giros.push({texto:indicacion(paso), metros});
-        const puntos = paso.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-        linea.push(...puntos.slice(linea.length ? 1 : 0));
+        const puntos = paso.geometry.coordinates;
+        // Un tramo puede superar el límite de argumentos de push(...puntos).
+        for (let j = linea.length ? 1 : 0; j < puntos.length; j++) {
+          const [lng, lat] = puntos[j];
+          linea.push([lat, lng]);
+        }
         metros += paso.distance;
       }
       if (!linea.length) throw new Error("El tramo no tiene un trazado válido.");
@@ -455,9 +459,16 @@ window.DiaVerdeRecorridoRapido = (() => {
       reconciliar(data.filter(d => coincideZona(d, recorridoZona) && estaRealizadaHoy(d)));
       mostrarEstado();
     } catch (error) {
-      if (!signal.aborted) errorInicio = error instanceof TypeError ?
-        "No se pudo conectar al servicio de rutas. Volvé a intentar." :
-        error.message || "No se pudo calcular el recorrido. Revisá la conexión y volvé a intentar.";
+      if (!signal.aborted) {
+        if (error instanceof RangeError) {
+          console.warn("Día Verde: error al procesar el recorrido rápido.", error);
+          errorInicio = "No se pudo procesar el recorrido rápido. Volvé a intentar.";
+        } else {
+          errorInicio = error instanceof TypeError ?
+            "No se pudo conectar al servicio de rutas. Volvé a intentar." :
+            error.message || "No se pudo calcular el recorrido. Revisá la conexión y volvé a intentar.";
+        }
+      }
     } finally {
       if (calculo === tarea) calculo = null;
       actualizarBotonesRecorrido();
