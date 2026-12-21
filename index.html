@@ -388,9 +388,9 @@ id="toast"
 <script src="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js"></script>
 <script src="./dv-contract.js?v=20261120-direccion393"></script>
 <script src="./dv-screen-awake.js"></script>
-<script src="./dv-recorrido-rapido.js"></script>
+<script src="./dv-recorrido-rapido.js?v=20261221"></script>
 <script>
-const dvRapido = window.DiaVerdeRecorridoRapido;
+const dvRapidoUI = window.DiaVerdeRecorridoRapido || (typeof dvRapido === "undefined" ? null : dvRapido);
 // ===== V20 SYNC MERGE =====
 function dv20EvidenceKey(e){
   if(!e)return"";
@@ -1170,7 +1170,7 @@ function agregarMarcadorReclamo(d){
   const estado = realizado ? "Realizado" : "Pendiente";
   try{
   const marker = L.marker(pos,{
-    icon:iconoReclamoMedioAmbiente(estado,dvRapido?.proxima(d)),
+    icon:iconoReclamoMedioAmbiente(estado,dvRapidoUI?.proxima(d)),
     zIndexOffset:100
   });
   marker.__dvReclamoData = d;
@@ -1205,7 +1205,7 @@ function refrescarEstadosMarcadoresReclamos(){
       ? estaRealizadaHoy(d)
       : false;
     marker.setIcon(
-      iconoReclamoMedioAmbiente(realizado ? "Realizado" : "Pendiente",dvRapido?.proxima(d))
+      iconoReclamoMedioAmbiente(realizado ? "Realizado" : "Pendiente",dvRapidoUI?.proxima(d))
     );
     marker.setPopupContent(popupReclamoMedioAmbiente(d));
   });
@@ -1363,7 +1363,7 @@ function dibujarRecorrido(){
 }
 function actualizarEstadoRecorrido(texto,activo=false){
   const warning=/⚠|error|no se pudo|revisá|baja precisión|descartado/i.test(texto);
-  if(!warning && dvRapido?.mostrarEstado())return;
+  if(!warning && dvRapidoUI?.mostrarEstado())return;
   const message=warning ? texto : activo ? "<strong>Recorrido activo</strong>" : /finalizado/i.test(texto) ? "Recorrido finalizado" : "Elegí una zona para comenzar";
   if(routeStatus.innerHTML!==message)routeStatus.innerHTML=message;
   routeStatus.classList.toggle("active",activo);
@@ -1374,8 +1374,8 @@ function actualizarBotonesRecorrido(){
   zone.disabled=recorridoActivo || !selectedCgm;
   document.body.classList.toggle("route-active",recorridoActivo);
   dvActualizarSyncGPS();
-  startRoute.disabled=!hayZona||recorridoActivo||dvRapido?.calculando();
-  startQuickRoute.disabled=startRoute.disabled||!dvRapido;
+  startRoute.disabled=!hayZona||recorridoActivo||dvRapidoUI?.calculando();
+  startQuickRoute.disabled=startRoute.disabled||!dvRapidoUI;
   stopRoute.disabled=!recorridoActivo;
 }
 function normalizarRumbo(grados){
@@ -1658,7 +1658,7 @@ function registrarPuntoRecorrido(position){
       if(!Number.isFinite(ultimaCaptura) || horaPunto-ultimaCaptura>=15000){
         registrarGPSPanel(ultimo.lat,ultimo.lng,precision,rumboGps,true,punto.hora);
       }
-      dvRapido?.posicion(punto);
+      dvRapidoUI?.posicion(punto);
       return;
     }
 
@@ -1695,7 +1695,7 @@ function registrarPuntoRecorrido(position){
   // La marca temporal enviada a Sheets corresponde a la captura del punto.
   registrarGPSPanel(lat,lng,precision,rumboGps,true,punto.hora);
   dibujarRecorrido();
-  dvRapido?.posicion(punto);
+  dvRapidoUI?.posicion(punto);
   actualizarEstadoRecorrido(
     "🔴 <strong>Recorrido en curso</strong><br>"+
     "📍 GPS activo · Puntos registrados: "+recorridoPuntos.length+
@@ -1856,7 +1856,7 @@ function finalizarRecorrido(){
   dvPanelGpsEnviarUltimoPunto();
 
   recorridoActivo=false;
-  dvRapido?.detener();
+  dvRapidoUI?.detener();
   try{
     if(window.AndroidGPS && typeof AndroidGPS.stopTracking === "function"){
       AndroidGPS.stopTracking();
@@ -1943,7 +1943,7 @@ function recuperarRecorrido(){
       );
       return;
     }
-    dvRapido?.recuperar();
+    dvRapidoUI?.recuperar();
     mapaSiguiendoVehiculo=true;
     mapaUsuarioMovio=false;
     activarPantallaEncendida();
@@ -2472,7 +2472,7 @@ if(recorridoActivo && recorridoZona && selectedZone !== recorridoZona){
 actualizarBotonesRecorrido();
 const zonaItems = selectedZone ? data.filter(item=>coincideZona(item,selectedZone)) : [];
 const realizadas = zonaItems.filter(estaRealizadaHoy);
-dvRapido?.reconciliar(realizadas);
+dvRapidoUI?.reconciliar(realizadas);
 const done = realizadas.length;
 document.getElementById("zoneDone").textContent=done;
 document.getElementById("zonePending").textContent=zonaItems.length-done;
@@ -3027,7 +3027,7 @@ async function enviarEvidencia(){
     await dvGuardarEvidenciaPendiente(item);
     cerrarEvidencia();
     mostrarToast("Foto guardada");
-    dvRapido?.evidencia(datos);
+    dvRapidoUI?.evidencia(datos);
     dvActualizarSyncEvidencias();
     // No esperamos al servidor: el operador puede continuar inmediatamente.
     dvProcesarColaEvidencias();
@@ -3132,12 +3132,12 @@ cerrarEvidencia();
 }
 );
 startRoute.addEventListener("click",iniciarRecorrido);
-startQuickRoute.addEventListener("click",()=>dvRapido?.iniciar());
+startQuickRoute.addEventListener("click",()=>dvRapidoUI?.iniciar());
 stopRoute.addEventListener("click",finalizarRecorrido);
 cgm.addEventListener(
 "change",
 () => {
-  if(dvRapido?.cancelarCalculo())actualizarEstadoRecorrido("");
+  if(dvRapidoUI?.cancelarCalculo())actualizarEstadoRecorrido("");
   dvZonaCentradaKey=null;
 selectedCgm =
 cgm.value;
@@ -3159,7 +3159,7 @@ zone.addEventListener(
     alert("Finalizá el recorrido actual antes de cambiar de zona.");
     return;
   }
-  if(dvRapido?.cancelarCalculo())actualizarEstadoRecorrido("");
+  if(dvRapidoUI?.cancelarCalculo())actualizarEstadoRecorrido("");
   if(!recorridoActivo && recorridoMarker){
     map.removeLayer(recorridoMarker);
     recorridoMarker=null;
@@ -3288,7 +3288,7 @@ async function dvIniciarSesion(){
   }
 }
 function dvCerrarSesion(){
-  if(dvRapido?.cancelarCalculo()){
+  if(dvRapidoUI?.cancelarCalculo()){
     actualizarBotonesRecorrido();
     actualizarEstadoRecorrido("");
   }
@@ -3571,7 +3571,7 @@ window.onDiaVerdeNativeStatus=function(kind,state){
     window.dvNativeSummary=state;dvActualizarSyncGPS();
     if(recorridoActivo&&state.running){dvEstadoPantalla("native");actualizarEstadoRecorrido("<strong>Recorrido activo · GPS nativo</strong><br>Podés bloquear la pantalla. Android conserva y envía los puntos aunque esta página no esté visible.",true);}
   }else{
-    if(kind==="start_rejected"){recorridoActivo=false;dvRapido?.detener();guardarRecorridoLocal();actualizarBotonesRecorrido();liberarPantallaEncendida();}
+    if(kind==="start_rejected"){recorridoActivo=false;dvRapidoUI?.detener();guardarRecorridoLocal();actualizarBotonesRecorrido();liberarPantallaEncendida();}
     actualizarEstadoRecorrido(esc(state.message||"Revisá el servicio GPS de Android."),recorridoActivo);
   }
 };
@@ -3584,8 +3584,8 @@ window.onDiaVerdeNativeState=function(state){
   recorridoActivo=!!r.activo;recorridoId=r.idRecorrido;recorridoCgm=r.cgm;recorridoZona=r.zona;
   recorridoInicio=new Date(r.inicio).toISOString();selectedCgm=r.cgm;selectedZone=r.zona;
   recorridoPuntos=(state.points||[]).filter(p=>DVContract.coords(p));
-  if(recorridoActivo)dvRapido?.recuperar();
-  else dvRapido?.detener();
+  if(recorridoActivo)dvRapidoUI?.recuperar();
+  else dvRapidoUI?.detener();
   guardarRecorridoLocal();
   if(data.length){cargarCGMs();actualizarZonasPorCGM();cgm.value=selectedCgm;zone.value=selectedZone;render();}
   actualizarBotonesRecorrido();

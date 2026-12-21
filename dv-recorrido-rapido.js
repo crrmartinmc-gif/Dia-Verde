@@ -566,3 +566,5 @@ window.DiaVerdeRecorridoRapido = (() => {
     calculando:() => !!calculo,
     proxima:item => !!recorrido && recorrido.tramos[0]?.clave === claveParada(item)};
 })();
+
+window.dvRapido = window.DiaVerdeRecorridoRapido;
