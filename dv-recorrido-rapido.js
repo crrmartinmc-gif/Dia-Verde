@@ -1,4 +1,4 @@
-const dvRapido = (() => {
+window.DiaVerdeRecorridoRapido = (() => {
   const maxParadas = 40;
   const rad = Math.PI / 180;
   const distancia = (a, b) => 111195 * Math.hypot(
