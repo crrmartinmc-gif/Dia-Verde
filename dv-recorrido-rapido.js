@@ -201,6 +201,24 @@ window.DiaVerdeRecorridoRapido = (() => {
     });
   }
 
+  async function trazarConRecuperacion(inicio, paradas, signal) {
+    try {
+      return await trazar(inicio, paradas, signal);
+    } catch (error) {
+      if (!(error?.name === "RangeError") || signal.aborted || paradas.length === 1) throw error;
+    }
+    // Si es demasiado grande para el dispositivo, repartir el mismo orden
+    // en pedidos cortos. Cada bloque empieza donde termina el anterior.
+    const cantidad = Math.min(8, Math.floor(paradas.length / 2));
+    const tramos = [];
+    for (let i = 0; i < paradas.length; i += cantidad) {
+      const partida = i === 0 ? inicio : paradas[i - 1].p;
+      const parte = await trazar(partida, paradas.slice(i, i + cantidad), signal);
+      for (const tramo of parte) tramos.push(tramo);
+    }
+    return tramos;
+  }
+
   function metricas(tramos) {
     let metros = 0, segundos = 0, repetidos = 0, regresos = 0, recorrido = 0;
     let previo = null, clavePrevia = "";
@@ -235,23 +253,43 @@ window.DiaVerdeRecorridoRapido = (() => {
       tabla = await pedirRuta("table", puntos, "annotations=duration,distance", signal);
     } catch (error) {
       if (signal.aborted) throw error;
-      tabla = await pedirRuta("table", puntos, "annotations=duration", signal);
+      try {
+        tabla = await pedirRuta("table", puntos, "annotations=duration", signal);
+      } catch (segundoError) {
+        if (signal.aborted) throw segundoError;
+        console.warn("Día Verde: matriz de rutas no disponible.", segundoError);
+      }
     }
     const valida = matriz => Array.isArray(matriz) && matriz.length === puntos.length &&
       matriz.every(fila => Array.isArray(fila) && fila.length === puntos.length && fila.every(Number.isFinite));
-    if (!valida(tabla.durations)) throw new Error("El servicio no pudo conectar todas las paradas por calles.");
     const directas = puntos.map(a => puntos.map(b => distancia(a, b)));
+    const ordenPorCercania = () => porCercania(directas).slice(1).map(i => paradas[i - 1]);
+    if (!valida(tabla?.durations)) return trazarConRecuperacion(inicio, ordenPorCercania(), signal);
     const distancias = valida(tabla.distances) ? tabla.distances : directas;
+    let ordenes;
+    try {
+      ordenes = ordenesCandidatos(puntos, tabla.durations, distancias, directas);
+    } catch (error) {
+      if (!(error?.name === "RangeError")) throw error;
+      console.warn("Día Verde: no se pudo comparar órdenes alternativos.", error);
+      return trazarConRecuperacion(inicio, ordenPorCercania(), signal);
+    }
     let elegido, mejor, base;
-    for (const orden of ordenesCandidatos(puntos, tabla.durations, distancias, directas)) {
+    for (const orden of ordenes) {
       let tramos;
       try {
-        tramos = await trazar(inicio, orden.map(i => paradas[i]), signal);
+        tramos = await trazarConRecuperacion(inicio, orden.map(i => paradas[i]), signal);
       } catch (error) {
         if (!elegido || signal.aborted) throw error;
         break;
       }
-      const actual = metricas(tramos);
+      let actual;
+      try {
+        actual = metricas(tramos);
+      } catch (error) {
+        if (!(error?.name === "RangeError")) throw error;
+        return elegido || tramos;
+      }
       base ??= actual;
       if (!mejor || (actual.puntaje < mejor.puntaje - 0.1 && actual.segundos <= base.segundos * 1.05 &&
           actual.metros <= base.metros * 1.03 && actual.repetidos <= base.repetidos + 1 && actual.regresos <= base.regresos)) {
@@ -281,21 +319,41 @@ window.DiaVerdeRecorridoRapido = (() => {
       {desvio:distancia(punto, tramo.p), avance:0};
   }
 
-  function gpsInicial(signal) {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject(new Error("Esta vista no permite usar la ubicación."));
-        return;
+  function posicionValida(pos) {
+    const c = pos?.coords;
+    return !!c && Number.isFinite(c.accuracy) && c.accuracy >= 0 && c.accuracy <= 100 &&
+      !!DVContract.coords({lat:c.latitude, lng:c.longitude});
+  }
+
+  async function gpsInicial(signal) {
+    const android = window.AndroidGPS;
+    if (android?.ownsGpsUploads && typeof android.getCurrentPosition === "function") {
+      try {
+        const pos = await android.getCurrentPosition();
+        if (signal.aborted) throw signal.reason;
+        if (posicionValida(pos)) return {...pos, timestamp:pos.timestamp || Date.now()};
+      } catch (error) {
+        if (signal.aborted) throw error;
+        console.warn("Día Verde: no se obtuvo la ubicación desde Android.", error);
       }
-      let watch, mejor = Infinity;
+    }
+    const gps = navigator.geolocation;
+    if (!gps) throw new Error("Esta vista no permite usar la ubicación.");
+    return new Promise((resolve, reject) => {
+      let watch, mejor = Infinity, terminado = false;
       const cancelar = () => terminar(signal.reason);
+      const opciones = {enableHighAccuracy:true, maximumAge:0, timeout:20000};
+      const permiso = "Permití la ubicación precisa para iniciar el recorrido rápido.";
       const limite = setTimeout(() => terminar(new Error(Number.isFinite(mejor) ?
         "El GPS no alcanzó la precisión requerida. Probá al aire libre." :
         "El GPS no entregó una ubicación. Verificá que esté activado.")), 30000);
       function terminar(error, punto) {
+        if (terminado) return;
+        terminado = true;
         clearTimeout(limite);
-        if (watch != null) navigator.geolocation.clearWatch(watch);
         signal.removeEventListener("abort", cancelar);
+        try { if (watch != null) gps.clearWatch(watch); }
+        catch (error) { console.warn("Día Verde: no se pudo cerrar la búsqueda GPS.", error); }
         if (error) reject(error);
         else resolve(punto);
       }
@@ -304,14 +362,27 @@ window.DiaVerdeRecorridoRapido = (() => {
         return;
       }
       signal.addEventListener("abort", cancelar, {once:true});
-      watch = navigator.geolocation.watchPosition(pos => {
-        const c = pos.coords;
-        if (!Number.isFinite(c.accuracy)) return;
-        mejor = Math.min(mejor, c.accuracy);
-        if (c.accuracy >= 0 && c.accuracy <= 100) terminar(null, pos);
-      }, error => {
-        if (error.code === 1) terminar(new Error("Permití la ubicación precisa para iniciar el recorrido rápido."));
-      }, {enableHighAccuracy:true, maximumAge:0, timeout:20000});
+      try {
+        watch = gps.watchPosition(pos => {
+          const precision = pos?.coords?.accuracy;
+          if (Number.isFinite(precision) && precision >= 0) mejor = Math.min(mejor, precision);
+          if (posicionValida(pos)) terminar(null, pos);
+        }, error => {
+          if (error.code === 1) terminar(new Error(permiso));
+        }, opciones);
+      } catch (error) {
+        console.warn("Día Verde: no se pudo observar el GPS del navegador.", error);
+        try {
+          gps.getCurrentPosition(pos => {
+            if (posicionValida(pos)) terminar(null, pos);
+            else terminar(new Error("El GPS no alcanzó la precisión requerida. Probá al aire libre."));
+          }, errorGPS => {
+            terminar(new Error(errorGPS.code === 1 ? permiso : "El GPS no entregó una ubicación. Verificá que esté activado."));
+          }, opciones);
+        } catch (errorGPS) {
+          terminar(new Error("No se pudo consultar el GPS en esta vista."));
+        }
+      }
     });
   }
 
@@ -421,14 +492,18 @@ window.DiaVerdeRecorridoRapido = (() => {
 
   async function iniciar() {
     if (calculo || recorridoActivo || !selectedZone || !dvPanelGpsUsuario().usuario) return;
-    const tarea = {controller:new AbortController(), mensaje:"Buscando una ubicación GPS precisa…"};
+    const tarea = {controller:new AbortController(), mensaje:"Revisando las paradas pendientes…", etapa:"las paradas"};
     const {signal} = tarea.controller;
     calculo = tarea;
     errorInicio = "";
     actualizarBotonesRecorrido();
     mostrarEstado();
     try {
-      await cargarDatos();
+      try {
+        await cargarDatos();
+      } catch (error) {
+        console.warn("Día Verde: se conservan las direcciones cargadas.", error);
+      }
       if (signal.aborted) return;
       // La evidencia local cuenta desde que IndexedDB confirmó la foto.
       const cola = await dvListarEvidenciasPendientes();
@@ -440,14 +515,19 @@ window.DiaVerdeRecorridoRapido = (() => {
       if (!paradas.length) throw new Error("No hay direcciones pendientes en esta zona.");
       if (paradas.length > maxParadas) throw new Error("El recorrido rápido admite hasta 40 direcciones pendientes.");
       if (paradas.some(p => !p.p)) throw new Error("Hay direcciones pendientes sin ubicación confirmada. Revisá la zona antes de calcular.");
+      tarea.etapa = "la ubicación GPS";
+      tarea.mensaje = "Buscando una ubicación GPS precisa…";
+      mostrarEstado();
       const pos = await gpsInicial(signal);
       if (signal.aborted) return;
+      tarea.etapa = "el trazado por calles";
       tarea.mensaje = "Comparando recorridos por calles…";
       mostrarEstado();
       const punto = [pos.coords.latitude, pos.coords.longitude];
       const tramos = await planificar(punto, paradas, signal);
       if (signal.aborted || calculo !== tarea) return;
       calculo = null;
+      tarea.etapa = "el inicio del seguimiento";
       iniciarRecorrido();
       if (!recorridoActivo) return;
       recorrido = {id:recorridoId, dia:hoy, total:tramos.length, tramos};
@@ -460,11 +540,11 @@ window.DiaVerdeRecorridoRapido = (() => {
       mostrarEstado();
     } catch (error) {
       if (!signal.aborted) {
-        if (error instanceof RangeError) {
-          console.warn("Día Verde: error al procesar el recorrido rápido.", error);
-          errorInicio = "No se pudo procesar el recorrido rápido. Volvé a intentar.";
+        if (error?.name === "RangeError") {
+          console.warn("Día Verde: falló " + tarea.etapa + " del recorrido rápido.", error);
+          errorInicio = "No se pudo completar " + tarea.etapa + " del recorrido rápido. Volvé a intentar.";
         } else {
-          errorInicio = error instanceof TypeError ?
+          errorInicio = error?.name === "TypeError" ?
             "No se pudo conectar al servicio de rutas. Volvé a intentar." :
             error.message || "No se pudo calcular el recorrido. Revisá la conexión y volvé a intentar.";
         }
